@@ -6,23 +6,18 @@ mod moves;
 use human_player::HumanPlayer;
 
 trait Player {
-    fn suggest_move(&mut self) -> moves::Move;
-    fn input_move(&mut self, mov: moves::Move);
+    fn suggest_move(&mut self, game_history: &Vec<position::Position>) -> moves::Move;
 }
 
 impl Player for moves::Engine {
-    fn input_move(&mut self, mov: moves::Move) {
-        self.input_move(mov);
-    }
-
-    fn suggest_move(&mut self) -> moves::Move {
-        self.suggest_move().unwrap().0
+    fn suggest_move(&mut self, game_history: &Vec<position::Position>) -> moves::Move {
+        self.try_suggest_move(game_history).expect("position has legal moves").0
     }
 }
 
-struct Game<'white, 'black> {
-    white: &'white mut dyn Player,
-    black: &'black mut dyn Player,
+struct Game<'players> {
+    white: &'players mut dyn Player,
+    black: &'players mut dyn Player,
     game_history: Vec<position::Position>,
 }
 
@@ -33,7 +28,7 @@ enum GameState {
     CheckMate,
 }
 
-impl Game<'_, '_> {
+impl Game<'_> {
     fn current_position(&self) -> &position::Position {
         self.game_history.last().expect("game has positions")
     }
@@ -69,9 +64,9 @@ impl Game<'_, '_> {
 
     fn play_turn(&mut self) -> bool {
         let mov = match self.current_position().turn {
-            position::Color::White => self.white.suggest_move(),
-            position::Color::Black => self.black.suggest_move(),
-        };
+            position::Color::White => &mut self.white,
+            position::Color::Black => &mut self.black,
+        }.suggest_move(&self.game_history);
 
         let position_after_move = moves::apply_move(self.current_position(), mov);
 
@@ -82,8 +77,6 @@ impl Game<'_, '_> {
 
         println!("{position_after_move}");
 
-        self.white.input_move(mov);
-        self.black.input_move(mov);
         self.game_history.push(position_after_move);
 
         match self.classify_position() {
@@ -131,8 +124,8 @@ PPPPPPPP
 RNBQKBNR").expect("hardcoded position is valid");
 
         let mut game = Game{
-            white: &mut HumanPlayer::from_position(&pos),
-            black: &mut moves::Engine::from_position(&pos, 4),
+            white: &mut HumanPlayer::new(),
+            black: &mut moves::Engine::new(5),
             game_history: vec![pos],
         };
         game.play_full_game();

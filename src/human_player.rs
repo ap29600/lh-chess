@@ -2,24 +2,17 @@ use crate::position::*;
 use crate::moves;
 use std::io::prelude::*;
 
-pub struct HumanPlayer {
-    game_history: Vec<Position>,
-}
+pub struct HumanPlayer {}
 
 impl HumanPlayer {
-    pub fn from_position(pos: &Position) -> Self {
-        Self{ game_history: vec![pos.clone()] }
-    }
-    fn current_position(&self) -> &Position {
-        self.game_history.last().expect("a valid game has a position")
-    }
+    pub fn new() -> Self { Self{} }
 }
 
 impl crate::Player for HumanPlayer {
-    fn suggest_move(&mut self) -> moves::Move {
+    fn suggest_move(&mut self, game_history: &Vec<Position>) -> moves::Move {
 
         let mut line = String::new();
-        let pos = self.current_position();
+        let pos = game_history.last().expect("has position");
 
         let promotion_rank = match pos.turn {
             Color::White => 7,
@@ -28,7 +21,7 @@ impl crate::Player for HumanPlayer {
 
         let valid_moves = moves::moves(pos);
 
-        loop {
+        'retry: loop {
             println!("{}", pos);
             print!("> ");
             std::io::stdout().flush().expect("can write to stdout");
@@ -40,7 +33,7 @@ impl crate::Player for HumanPlayer {
                 [from, to] => (from, to, None),
                 _ => {
                     println!("Invalid format (should be '<start-square> <end-square>')");
-                    continue
+                     continue 'retry
                 },
             };
 
@@ -48,7 +41,7 @@ impl crate::Player for HumanPlayer {
                 [file @ b'A'..=b'H', rank @ b'1'..=b'8'] => Square::new(rank - b'1', file - b'A'),
                 _ => {
                     println!("start square is malformed (should be [A-H][1-8])");
-                    continue
+                     continue 'retry
                 },
             };
 
@@ -56,11 +49,11 @@ impl crate::Player for HumanPlayer {
                 [file @ b'A'..=b'H', rank @ b'1'..=b'8'] => Square::new(rank - b'1', file - b'A'),
                 _ => {
                     println!("end square is malformed (should be [A-H][1-8])");
-                    continue
+                     continue 'retry
                 },
             };
 
-            let Some(moved_piece) = pos.player(pos.turn).piece_at(from) else { continue };
+            let Some(moved_piece) = pos.player(pos.turn).piece_at(from) else {  continue 'retry };
             let must_promote = moved_piece == Piece::Pawn && to.rank() == promotion_rank;
 
             let promote_to = match (must_promote, promote_to) {
@@ -71,17 +64,17 @@ impl crate::Player for HumanPlayer {
                     "q" | "Q" => Piece::Queen,
                     _ => {
                         println!("Promotion piece must be one of [nNbBrRqQ]");
-                        continue
+                         continue 'retry
                     }
                 }),
                 (false, None) => None,
                 (true, None) => {
                     println!("Specify a piece to promote to");
-                    continue 
+                     continue 'retry 
                 },
                 (false, Some(_)) => {
                     println!("You can't promote with that move");
-                    continue
+                     continue 'retry
                 }
             };
 
@@ -99,18 +92,14 @@ impl crate::Player for HumanPlayer {
                 for response in moves::moves(&moves::apply_move(&pos, mov)) {
                     if response.captured_piece == Some(Piece::King) {
                         println!("That move leaves the king hanging! ({})", response);
-                        continue;
+                         continue 'retry;
                     }
                 }
                 return mov;
             } else {
                 println!("That move is not valid in this position");
-                continue
+                 continue 'retry
             }
         }
-    }
-
-    fn input_move(&mut self, mov: moves::Move) {
-        self.game_history.push(moves::apply_move(self.current_position(), mov))
     }
 }

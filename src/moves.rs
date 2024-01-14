@@ -1,6 +1,6 @@
 use crate::position::{Square, SquareDiff, Position, Color, BitBoard, Piece};
 use crate::evaluation;
-use std::collections::HashMap;
+use rayon::prelude::*;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Move {
@@ -115,7 +115,7 @@ pub fn moves(pos: &Position) -> Vec<Move> {
             ( 1, -1), /*    */  ( 1,  1),
         ] {
             let direction = SquareDiff{rank_diff, file_diff};
-            for step in 1..7 {
+            for step in 1..=7 {
                 let Some(landing_square) = start_square + direction * step else { break };
                 if pos.player(pos.turn).all().has(landing_square) { break }
                 emit_move(start_square, landing_square);
@@ -131,7 +131,7 @@ pub fn moves(pos: &Position) -> Vec<Move> {
             /*    */  ( 1,  0), /*    */ 
         ] {
             let direction = SquareDiff{rank_diff, file_diff};
-            for step in 1..7 {
+            for step in 1..=7 {
                 let Some(landing_square) = start_square + direction * step else { break };
                 if pos.player(pos.turn).all().has(landing_square) { break }
                 emit_move(start_square, landing_square);
@@ -176,150 +176,116 @@ pub fn apply_move(pos: &Position, mov: Move) -> Position {
 }
 
 pub struct Engine {
-    game_history: Vec<Position>,
     recursion_depth_soft_cap: isize,
     recursion_depth_hard_cap: isize,
-    // evaluation_cache: HashMap<Position, (isize, isize)>,
 }
 
+pub struct PositionCrawler<'history> {
+    game_history: &'history mut Vec<Position>,
+    recursion_depth_soft_cap: isize,
+    recursion_depth_hard_cap: isize,
+}
 
 impl Engine {
-    pub fn from_position(pos: &Position, depth: isize) -> Self {
+
+    pub fn new(recursion_depth_soft_cap: isize) -> Self {
         Engine{
-            game_history: vec![pos.clone()],
-            recursion_depth_soft_cap: depth,
-            recursion_depth_hard_cap: depth + 3,
-            // evaluation_cache: HashMap::new(),
+            recursion_depth_soft_cap,
+            recursion_depth_hard_cap: recursion_depth_soft_cap + 3,
         }
     }
 
-    pub fn new() -> Self {
-        Engine{
-            game_history: vec![Position::try_from(
-"rnbqkbnr
-pppppppp
-........
-........
-........
-........
-PPPPPPPP
-RNBQKBNR").expect("hardcoded position is valid")],
-            recursion_depth_soft_cap: 5,
-            recursion_depth_hard_cap: 8,
-            // evaluation_cache: HashMap::new(),
-        }
+    pub fn try_suggest_move(&self, game_history: &Vec<Position>) -> Option<(Move, isize)> {
+        PositionCrawler{
+            game_history: &mut game_history.clone(),
+            recursion_depth_soft_cap: self.recursion_depth_soft_cap,
+            recursion_depth_hard_cap: self.recursion_depth_hard_cap,
+        }.suggest_move(0, PositionCrawler::EVAL_MAX)
     }
 
-    pub fn suggest_and_play_move(&mut self) -> Option<(Move, isize)> {
-        match self.suggest_move() {
-            res @ Some((mov, _)) => { self.input_move(mov); res},
-            res => res
-        }
-    }
+}
 
-    pub fn roll_back(&mut self) {
-        if self.game_history.len() > 1 {
-            self.game_history.pop();
-        }
-    }
-
-    pub fn input_move(&mut self, mov: Move) {
-        self.game_history.push(apply_move(self.current_position(), mov));
-    }
-
-    pub fn current_position(&self) -> &Position {
-        self.game_history.last().expect("a valid engine always has some state")
-    }
+impl PositionCrawler<'_> {
 
     const EVAL_MAX : isize = isize::MAX / 2;
     const EVAL_MIN : isize = isize::MIN / 2;
 
-    pub fn suggest_move(&mut self) -> Option<(Move, isize)> {
-        // if self.evaluation_cache.len() > 1_000_000_000 {
-        //     self.evaluation_cache.clear()
-        // }
-        self.suggest_move_internal(0, Self::EVAL_MAX)
-    }
+    fn current_position(&self) -> &Position { self.game_history.last().expect("has position") }
 
-    fn suggest_move_internal(&mut self, current_depth: isize, prune_threshold: isize) -> Option<(Move, isize)> {
+    fn suggest_move(&mut self, current_depth: isize, prune_threshold: isize) -> Option<(Move, isize)> {
         // stalemate condition
         if self.game_history.iter().filter(|&pos| pos == self.current_position()).count() > 2 {
             return None;
         }
 
         let current_position = self.current_position().clone();
-        let mut legal_moves = moves(&current_position);
-
-        if current_depth == 0 { print!("\nanalyze {} legal moves\n", legal_moves.len())}
-        if current_depth == 1 { 
-            eprint!(".");
-        }
+        let legal_moves = moves(&current_position);
 
         // if can capture king, immediately return
         if let Some(&mov) = legal_moves.iter().find(|mov| mov.captured_piece == Some(Piece::King)) {
             return Some((mov,Self::EVAL_MAX));
         }
 
-        // look forward at half depth to sort the moves
-        if current_depth < self.recursion_depth_soft_cap {
-            legal_moves.sort_by_key(|&mov| {
-                self.input_move(mov);
-                let new_depth = (current_depth + 1) * 2;
-                let eval = self
-                    .suggest_move_internal(new_depth, Self::EVAL_MAX)
-                    .map(|(_, eval)| eval)
-                    .unwrap_or(0);
+        let result = if current_depth == 0 {
+            // dispatch to multiple threads at the top level
+            legal_moves
+                .par_iter()
+                .map(|&mov| {
+                    eprint!(".");
+                    let mut crawler = PositionCrawler{
+                        game_history:             &mut self.game_history.clone(),
+                        recursion_depth_soft_cap: self.recursion_depth_soft_cap,
+                        recursion_depth_hard_cap: self.recursion_depth_hard_cap,
+                    };
+                    crawler.game_history.push(apply_move(&current_position, mov));
 
-                self.roll_back();
-                eval
-            });
-        }
-
-
-        let result = legal_moves
-            .iter()
-            .enumerate()
-            .scan(None, |best, (i, &mov)| {
-                let old_advantage = best.map(|(_, advantage)| advantage).unwrap_or(Self::EVAL_MIN);
-                if old_advantage >= prune_threshold { return None }
-
-                let shallow = current_depth < self.recursion_depth_soft_cap;
-                let deepening = current_depth < self.recursion_depth_hard_cap;
-                let capturing = mov.captured_piece.is_some();
-
-                let mut advantage = if shallow || (deepening && capturing) {
-                    self.input_move(mov);
-                    let deepening = if i < legal_moves.len() / 3 { 1 } else if i < 3 * legal_moves.len() / 2 { 2 } else { 3 };
-                    let adv = self.suggest_move_internal(current_depth + deepening, - old_advantage)
+                    let advantage = - crawler
+                        .suggest_move(current_depth + 1, Self::EVAL_MAX)
                         .map(|(_, eval)| eval)
-                        .unwrap_or(0);
-                    self.roll_back();
-                    - adv
-                } else {
-                    - evaluation::evaluate(&apply_move(&current_position, mov))
-                };
+                        .unwrap_or(0) / 4 * 3;
 
-                // advantage from a move far away in the future gets proportionally less defined
-                advantage = advantage / 4 * 3;
+                    crawler.game_history.pop();
 
-                *best = match *best {
-                    None => Some((mov, advantage)),
-                    Some((_, old_advantage)) if old_advantage < advantage => Some((mov, advantage)),
-                    other => other
-                };
-                *best
-            })
-            .last();
+                    (mov, advantage)
+                })
+                .max_by_key(|&(_, score)| score)
+        } else {
 
-        // match result {
-        //     Some((_, advantage)) => {
-        //         match self.evaluation_cache.get(&current_position) {
-        //             Some((depth, _)) if *depth <= current_depth => (),
-        //             _ => { self.evaluation_cache.insert(current_position, (current_depth, advantage)); },
-        //         }
-        //     },
-        //     None => (),
-        // }
+            let mut crawler = PositionCrawler{
+                game_history: self.game_history,
+                recursion_depth_soft_cap: self.recursion_depth_soft_cap,
+                recursion_depth_hard_cap: self.recursion_depth_hard_cap,
+            };
+
+            legal_moves
+                .iter()
+                .fold(None, |best, &mov| {
+
+                    let old_advantage = best.map(|(_, advantage)| advantage).unwrap_or(Self::EVAL_MIN);
+                    if old_advantage >= prune_threshold { return None }
+
+                    let shallow   = current_depth < crawler.recursion_depth_soft_cap;
+                    let deepening = current_depth < crawler.recursion_depth_hard_cap;
+                    let capturing = mov.captured_piece.is_some();
+
+                    let advantage = if shallow || (deepening && capturing) {
+                        crawler.game_history.push(apply_move(&current_position, mov));
+                        let adv = crawler.suggest_move(current_depth + 1, - old_advantage)
+                            .map(|(_, eval)| eval)
+                            .unwrap_or(0);
+                        crawler.game_history.pop();
+                        - adv
+                    } else {
+                        - evaluation::evaluate(&apply_move(&current_position, mov))
+                    } / 4 * 3;
+
+                    match best {
+                        None => Some((mov, advantage)),
+                        Some((_, old_advantage)) if old_advantage < advantage => Some((mov, advantage)),
+                        other => other
+                    }
+                })
+        };
 
         result
     }

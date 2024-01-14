@@ -1,12 +1,9 @@
 use crate::position;
-use crate::moves;
 
 const KNIGHT_VALUE: isize = 3;
 const BISHOP_VALUE: isize = 3;
 const ROOK_VALUE: isize = 5;
 const QUEEN_VALUE: isize = 9;
-
-const KING_MOBILITY_BONUS: isize = 50;
 
 const PAWN_MASK: u64 = u64::from_be_bytes([
     0b00000000,
