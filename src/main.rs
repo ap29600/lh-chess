@@ -1,142 +1,72 @@
-mod position;
-mod evaluation;
-mod human_player;
-mod moves;
+mod board;
+mod treesearch;
 
-use human_player::HumanPlayer;
 
-trait Player {
-    fn suggest_move(&mut self) -> moves::Move;
-    fn input_move(&mut self, mov: moves::Move);
-}
-
-impl Player for moves::Engine {
-    fn input_move(&mut self, mov: moves::Move) {
-        self.input_move(mov);
-    }
-
-    fn suggest_move(&mut self) -> moves::Move {
-        self.suggest_move().unwrap().0
-    }
-}
-
-struct Game<'white, 'black> {
-    white: &'white mut dyn Player,
-    black: &'black mut dyn Player,
-    game_history: Vec<position::Position>,
-}
-
-enum GameState {
-    Ongoing,
-    DrawByRepetition,
-    StaleMate,
-    CheckMate,
-}
-
-impl Game<'_, '_> {
-    fn current_position(&self) -> &position::Position {
-        self.game_history.last().expect("game has positions")
-    }
-
-    fn classify_position(&self) -> GameState {
-        if self.game_history[0..self.game_history.len() - 1]
-            .iter()
-            .filter(|&pos| pos == self.current_position())
-            .count() >= 3 {
-            return GameState::DrawByRepetition;
-        }
-
-        let mut mirror_position = self.current_position().clone();
-        mirror_position.turn = !mirror_position.turn;
-
-        let king_is_in_check = moves::moves(&mirror_position)
-            .iter()
-            .any(|&mov| mov.captured_piece == Some(position::Piece::King));
-
-        let king_capture_is_forced = moves::moves(self.current_position())
-            .iter()
-            .all(|&mov| 
-                 moves::moves(&moves::apply_move(self.current_position(), mov))
-                     .iter()
-                     .any(|&mov| mov.captured_piece == Some(position::Piece::King)));
-
-        match (king_is_in_check, king_capture_is_forced) { 
-            (true,  true) => GameState::CheckMate,
-            (false, true) => GameState::StaleMate,
-            _             => GameState::Ongoing,
-        }
-    }
-
-    fn play_turn(&mut self) -> bool {
-        let mov = match self.current_position().turn {
-            position::Color::White => self.white.suggest_move(),
-            position::Color::Black => self.black.suggest_move(),
+fn main() {
+    let human_player = |mut b: board::Board, color: board::Color| {
+        let mut input = String::new();
+        let moves = match color {
+            board::Color::White => b.moves(),
+            board::Color::Black => {
+                b.flip_player();
+                let mut moves = b.moves();
+                for mov in &mut moves {
+                    mov.flip_player()
+                }
+                moves
+            }
         };
-
-        let position_after_move = moves::apply_move(self.current_position(), mov);
-
-        match self.current_position().turn {
-            position::Color::White => println!("{}", mov),
-            position::Color::Black => println!("{:#}", mov),
+        for (i, mov) in moves.iter().enumerate() {
+            print!(" {i:2}: {mov} |");
+            if i % 10 == 9 {
+                println!()
+            };
         }
+        println!();
+        input.clear();
+        std::io::stdin().read_line(&mut input).expect("couldn't read from stdin");
+        let mov = moves[input.trim().parse::<usize>().expect("couldn't parse input number")];
+        println!("{mov}");
+        mov
+    };
 
-        println!("{position_after_move}");
-
-        self.white.input_move(mov);
-        self.black.input_move(mov);
-        self.game_history.push(position_after_move);
-
-        match self.classify_position() {
-            GameState::CheckMate => {
-                println!("{} wins by checkmate", !self.current_position().turn);
-                false
-            },
-            GameState::StaleMate => {
-                println!("draw by stalemate");
-                false
-            },
-            GameState::DrawByRepetition => {
-                println!("draw by repetition");
-                false
-            },
-            GameState::Ongoing => true
-        }
-    }
-
-    fn play_full_game(&mut self) {
-        while self.play_turn() {}
-    }
-}
-
-fn main() -> Result<(), String> {
-
-    if std::env::args().any(|arg| arg == "legal-moves") {
-        let lines = std::io::stdin().lines().map(|line| line.ok().unwrap()).collect::<Vec<_>>();
-        let board = lines.join("\n");
-        let start_position = position::Position::try_from(&*board)
-            .map_err(|square| format!("parse error at {square}"))?;
-
-        for mov in moves::moves(&start_position) {
-            println!("{mov}");
-        }
-    } else {
-        let pos = position::Position::try_from(
-"rnbqkbnr
-pppppppp
-........
-........
-........
-........
-PPPPPPPP
-RNBQKBNR").expect("hardcoded position is valid");
-
-        let mut game = Game{
-            white: &mut HumanPlayer::from_position(&pos),
-            black: &mut moves::Engine::from_position(&pos, 4),
-            game_history: vec![pos],
+    let computer_player = |mut b: board::Board, color: board::Color| {
+        if color == board::Color::Black {
+            b.flip_player();
         };
-        game.play_full_game();
-    }
+        let mut tree = treesearch::TreeSearchData::from_position(b);
+        tree.think(std::time::Duration::from_millis(10000));
+        let mut mov = tree.extract_move().unwrap();
+        if color == board::Color::Black {
+            mov.flip_player();
+        }
+        tree.report();
+        println!("{mov}");
+        mov
+    };
 
-    Ok(())
+    let mut board = board::Board::default();
+
+    loop {
+        match board.game_status() {
+            board::GameStatus::CheckMate => { println!("player 2 wins by checkmate"); break; },
+            board::GameStatus::StaleMate => { println!("draw by stalemate"); break; },
+            board::GameStatus::Ongoing => (),
+        }
+        println!("{board}");
+        board.apply_move(human_player(board, board::Color::White));
+        board.flip_player();
+        let status = board.game_status();
+        board.flip_player();
+        match status {
+            board::GameStatus::CheckMate => { println!("player 1 wins by checkmate"); break; },
+            board::GameStatus::StaleMate => { println!("draw by stalemate"); break; },
+            board::GameStatus::Ongoing => (),
+        }
+        println!("{board}");
+        board.apply_move(computer_player(board, board::Color::Black));
+
+    }
+    println!("Final position");
+    println!("{board}");
 }
